@@ -33,6 +33,9 @@
   they used to be inserted into a regular expression.
 - `ExAwsSnsVerifier.Cert.fetch/2` no longer stores the key it downloads;
   `verify/2` does.
+- A custom HTTP client that returns anything but `{:ok, body}` or
+  `{:error, reason}` raises an `ArgumentError` that names the client, instead of a
+  `WithClauseError`.
 
 ### Fixed
 

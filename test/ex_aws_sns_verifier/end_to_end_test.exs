@@ -142,6 +142,23 @@ defmodule ExAwsSnsVerifier.EndToEndTest do
     end
   end
 
+  describe "a custom HTTP client that breaks its contract" do
+    test "raises, so its return value is never taken for a result of verify/2", ctx do
+      {raw, _} = signed_notification(ctx)
+      {:ok, pem} = Process.get(:http_response)
+
+      for response <- [pem, nil, :error, %{status: 200, body: pem}, {:ok, pem, []}] do
+        Process.put(:http_response, response)
+
+        for verify <- [&ExAwsSnsVerifier.verify/2, &ExAwsSnsVerifier.verify!/2, &call_plug/2] do
+          assert_raise ArgumentError, ~r/StubHttp.get\/1 must return {:ok, body}/, fn ->
+            verify.(raw, ctx.opts)
+          end
+        end
+      end
+    end
+  end
+
   describe "SigningCertURL" do
     test "is not requested unless it is the plain URL of a certificate", ctx do
       for tail <- ["/?Action=ListTopics#.pem", "/?Action=ListTopics&x=.pem", ":8443/a.pem"] do
