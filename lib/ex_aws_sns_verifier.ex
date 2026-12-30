@@ -33,6 +33,7 @@ defmodule ExAwsSnsVerifier do
       :type_header_mismatch       — Message Type header does not match JSON
       :timestamp_out_of_window    — Message timestamp is outside the replay window
       :missing_field              — Required field is missing from message body
+      :invalid_field              — Message field is not a string
       :signature_invalid          — RSA-SHA256 signature does not verify
       {:cert_fetch_failed, status} — HTTP error fetching signing cert
       :invalid_subscribe_url      — SubscribeURL fails host validation
@@ -53,6 +54,14 @@ defmodule ExAwsSnsVerifier do
           http_client: module(),
           cert_cache: module()
         }
+
+  @typedoc """
+  Reason returned when verification fails.
+
+  Usually an atom. Failures while downloading the signing certificate return
+  whatever the HTTP client reported, such as `{:cert_fetch_failed, 404}`.
+  """
+  @type error_reason :: atom() | {:cert_fetch_failed, pos_integer()} | term()
 
   @default_regions ~w(
     us-east-1 us-east-2 us-west-1 us-west-2
@@ -94,7 +103,8 @@ defmodule ExAwsSnsVerifier do
 
   Returns `{:ok, decoded_payload}` on success or `{:error, reason}` on failure.
   """
-  @spec verify(String.t() | t(), keyword() | String.t()) :: {:ok, map()} | {:error, atom()}
+  @spec verify(String.t() | t(), keyword() | String.t()) ::
+          {:ok, map()} | {:error, error_reason()}
   def verify(verifier_or_body, opts_or_body \\ [])
 
   def verify(%__MODULE__{} = verifier, raw_body) when is_binary(raw_body) do
@@ -162,7 +172,7 @@ defmodule ExAwsSnsVerifier do
 
   defp validate_signature_version(_), do: {:error, :missing_signature_version}
 
-  defp validate_timestamp(verifier, %{"Timestamp" => timestamp}) do
+  defp validate_timestamp(verifier, %{"Timestamp" => timestamp}) when is_binary(timestamp) do
     case DateTime.from_iso8601(timestamp) do
       {:ok, dt, _} ->
         now = DateTime.utc_now()
@@ -176,6 +186,9 @@ defmodule ExAwsSnsVerifier do
         {:error, :invalid_timestamp}
     end
   end
+
+  defp validate_timestamp(_verifier, %{"Timestamp" => timestamp}) when not is_nil(timestamp),
+    do: {:error, :invalid_timestamp}
 
   defp validate_timestamp(_verifier, _), do: {:error, :missing_timestamp}
 

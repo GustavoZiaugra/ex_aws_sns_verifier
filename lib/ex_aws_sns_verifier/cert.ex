@@ -15,8 +15,9 @@ defmodule ExAwsSnsVerifier.Cert do
   Checks cache first (`:persistent_term`), then validates the URL, downloads
   the PEM certificate, extracts the RSA public key, and caches it.
   """
-  @spec fetch(ExAwsSnsVerifier.t(), map()) :: {:ok, tuple()} | {:error, atom()}
-  def fetch(%ExAwsSnsVerifier{} = verifier, %{"SigningCertURL" => url}) do
+  @spec fetch(ExAwsSnsVerifier.t(), map()) ::
+          {:ok, tuple()} | {:error, ExAwsSnsVerifier.error_reason()}
+  def fetch(%ExAwsSnsVerifier{} = verifier, %{"SigningCertURL" => url}) when is_binary(url) do
     cache = verifier.cert_cache
     http_client = verifier.http_client
     allowed_regions = verifier.allowed_regions
@@ -38,31 +39,41 @@ defmodule ExAwsSnsVerifier.Cert do
     end
   end
 
+  def fetch(_verifier, %{"SigningCertURL" => url}) when not is_nil(url) do
+    {:error, :invalid_cert_url}
+  end
+
   def fetch(_verifier, _message) do
     {:error, :missing_signing_cert_url}
   end
 
   defp decode_public_key(body) do
     case :public_key.pem_decode(body) do
-      [] ->
-        {:error, :invalid_cert_format}
-
-      [entry | _] ->
-        decoded = :public_key.pem_entry_decode(entry)
-
-        case decoded do
-          {:RSAPublicKey, _, _} ->
-            {:ok, decoded}
-
-          {:OTPCertificate, _, tbs, _} ->
-            spki = elem(tbs, 7)
-            public_key = elem(spki, 2)
-            {:ok, public_key}
-
-          _ ->
-            {:error, :invalid_cert_format}
-        end
+      # AWS serves the signing certificate as an X.509 PEM
+      [{:Certificate, der, :not_encrypted} | _] -> rsa_key_from_certificate(der)
+      [{:RSAPublicKey, _, :not_encrypted} = entry | _] -> decode_rsa_entry(entry)
+      _ -> {:error, :invalid_cert_format}
     end
+  end
+
+  defp rsa_key_from_certificate(der) do
+    # #OTPCertificate{tbsCertificate, signatureAlgorithm, signature}
+    {:OTPCertificate, tbs, _algorithm, _signature} = :public_key.pkix_decode_cert(der, :otp)
+
+    # The 7th field of #OTPTBSCertificate{} is subjectPublicKeyInfo
+    case elem(tbs, 7) do
+      {:OTPSubjectPublicKeyInfo, _, {:RSAPublicKey, _, _} = public_key} -> {:ok, public_key}
+      _ -> {:error, :invalid_cert_format}
+    end
+  rescue
+    # public_key raises on malformed DER
+    _ -> {:error, :invalid_cert_format}
+  end
+
+  defp decode_rsa_entry(entry) do
+    {:ok, :public_key.pem_entry_decode(entry)}
+  rescue
+    _ -> {:error, :invalid_cert_format}
   end
 
   defmodule HttpClient do
