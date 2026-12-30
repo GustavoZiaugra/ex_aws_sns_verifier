@@ -2,8 +2,9 @@ defmodule ExAwsSnsVerifier.Cert do
   @moduledoc """
   Certificate fetching and caching for AWS SNS message verification.
 
-  Downloads the signing certificate from the `SigningCertURL`, extracts the
-  RSA public key, and caches it in `:persistent_term` with a 24-hour TTL.
+  Downloads the signing certificate from the `SigningCertURL` and extracts the
+  RSA public key. Once a message signature has been verified with the key, it is
+  cached in `:persistent_term` with a 24-hour TTL.
   The cache and HTTP client are replaceable via options.
   """
 
@@ -12,48 +13,77 @@ defmodule ExAwsSnsVerifier.Cert do
   @doc """
   Fetch and decode the public key from a message's SigningCertURL.
 
-  Checks cache first (`:persistent_term`), then validates the URL, downloads
-  the PEM certificate, extracts the RSA public key, and caches it.
+  Validates the URL first, so `:allowed_regions` applies to cached certificates
+  too. Then returns the cached key, or downloads the PEM certificate and extracts
+  its RSA public key.
+
+  A downloaded key is not cached here. `ExAwsSnsVerifier.verify/2` caches it once
+  a message signature has been verified with it.
   """
   @spec fetch(ExAwsSnsVerifier.t(), map()) ::
           {:ok, tuple()} | {:error, ExAwsSnsVerifier.error_reason()}
-  def fetch(%ExAwsSnsVerifier{} = verifier, %{"SigningCertURL" => url}) when is_binary(url) do
-    cache = verifier.cert_cache
-    http_client = verifier.http_client
-    allowed_regions = verifier.allowed_regions
+  def fetch(verifier, message) do
+    with {:ok, public_key, _source} <- lookup(verifier, message), do: {:ok, public_key}
+  end
 
-    case cache.get(url) do
-      {:ok, public_key} ->
-        {:ok, public_key}
-
-      :not_found ->
-        with {:ok, _uri} <- Url.validate_signing_cert_url(url, allowed_regions),
-             {:ok, body} <- http_client.get(url),
-             {:ok, public_key} <- decode_public_key(body) do
-          cache.put(url, public_key)
-          {:ok, public_key}
-        else
-          {:error, :invalid_cert_url} = err -> err
-          {:error, reason} -> {:error, reason}
-        end
+  @doc false
+  @spec lookup(ExAwsSnsVerifier.t(), map()) ::
+          {:ok, tuple(), :cached | :downloaded} | {:error, ExAwsSnsVerifier.error_reason()}
+  def lookup(%ExAwsSnsVerifier{} = verifier, %{"SigningCertURL" => url}) when is_binary(url) do
+    with {:ok, _uri} <- Url.validate_signing_cert_url(url, verifier.allowed_regions) do
+      case verifier.cert_cache.get(url) do
+        {:ok, public_key} -> {:ok, public_key, :cached}
+        :not_found -> download(verifier.http_client, url)
+      end
     end
   end
 
-  def fetch(_verifier, %{"SigningCertURL" => url}) when not is_nil(url) do
+  def lookup(_verifier, %{"SigningCertURL" => url}) when not is_nil(url) do
     {:error, :invalid_cert_url}
   end
 
-  def fetch(_verifier, _message) do
+  def lookup(_verifier, _message) do
     {:error, :missing_signing_cert_url}
   end
 
+  # Call only after a signature has been verified with the key. Otherwise anyone
+  # who can reach the endpoint decides what is stored.
+  @doc false
+  @spec store(ExAwsSnsVerifier.t(), map(), tuple(), :cached | :downloaded) :: :ok
+  def store(_verifier, _message, _public_key, :cached), do: :ok
+
+  def store(verifier, %{"SigningCertURL" => url}, public_key, :downloaded) do
+    _ = verifier.cert_cache.put(url, public_key)
+    :ok
+  end
+
+  defp download(http_client, url) do
+    with {:ok, body} <- http_client.get(url),
+         {:ok, public_key} <- decode_public_key(body) do
+      {:ok, public_key, :downloaded}
+    end
+  end
+
+  # AWS serves the signing certificate as an X.509 PEM file. The body must be that
+  # file and nothing else: a certificate quoted inside another response does not
+  # count.
   defp decode_public_key(body) do
-    case :public_key.pem_decode(body) do
-      # AWS serves the signing certificate as an X.509 PEM
-      [{:Certificate, der, :not_encrypted} | _] -> rsa_key_from_certificate(der)
-      [{:RSAPublicKey, _, :not_encrypted} = entry | _] -> decode_rsa_entry(entry)
+    with true <- is_binary(body) and certificate_file?(body),
+         [{:Certificate, der, :not_encrypted} | _] <- :public_key.pem_decode(body) do
+      rsa_key_from_certificate(der)
+    else
       _ -> {:error, :invalid_cert_format}
     end
+  rescue
+    # public_key raises on malformed PEM and DER
+    _ -> {:error, :invalid_cert_format}
+  end
+
+  defp certificate_file?(body) do
+    Regex.match?(
+      ~r/\A\s*(?:-----BEGIN CERTIFICATE-----\s[A-Za-z0-9+\/=\s]+-----END CERTIFICATE-----\s*)+\z/,
+      body
+    )
   end
 
   defp rsa_key_from_certificate(der) do
@@ -65,15 +95,6 @@ defmodule ExAwsSnsVerifier.Cert do
       {:OTPSubjectPublicKeyInfo, _, {:RSAPublicKey, _, _} = public_key} -> {:ok, public_key}
       _ -> {:error, :invalid_cert_format}
     end
-  rescue
-    # public_key raises on malformed DER
-    _ -> {:error, :invalid_cert_format}
-  end
-
-  defp decode_rsa_entry(entry) do
-    {:ok, :public_key.pem_entry_decode(entry)}
-  rescue
-    _ -> {:error, :invalid_cert_format}
   end
 
   defmodule HttpClient do
@@ -138,9 +159,11 @@ defmodule ExAwsSnsVerifier.Cert do
     tuples. Entries older than 24 hours are evicted on read.
     """
 
+    @behaviour ExAwsSnsVerifier.Cert.CacheBehaviour
+
     @ttl_seconds 86_400
 
-    @doc false
+    @impl true
     def get(key) do
       case :persistent_term.get({__MODULE__, key}, :not_found) do
         {:ok, {inserted_at, value}} ->
@@ -156,7 +179,7 @@ defmodule ExAwsSnsVerifier.Cert do
       end
     end
 
-    @doc false
+    @impl true
     def put(key, value) do
       :persistent_term.put({__MODULE__, key}, {:ok, {:erlang.monotonic_time(:second), value}})
       :ok

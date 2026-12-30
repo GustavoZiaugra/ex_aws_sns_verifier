@@ -48,41 +48,33 @@ defmodule ExAwsSnsVerifier.CertTest do
       assert {:ok, ^pub} = Cert.fetch(verifier, %{"SigningCertURL" => cert_url})
     end
 
-    test "fetches, decodes, and caches public key on cache miss with valid PEM" do
+    test "downloads and decodes the certificate without caching it" do
       cert_url = "https://sns.us-east-1.amazonaws.com/fresh-key.pem"
-      {_pk, pub} = ExAwsSnsVerifier.TestKeyServer.generate_for_url(cert_url)
 
-      # Use a mock HTTP client that returns the public key PEM
       defmodule MockHttpClient do
         @behaviour ExAwsSnsVerifier.Cert.HttpClientBehaviour
 
+        @impl true
         def get(url) do
-          case ExAwsSnsVerifier.TestKeyServer.get_public_key(url) do
-            {:ok, {:RSAPublicKey, n, e}} ->
-              pem_entry = :public_key.pem_entry_encode(:RSAPublicKey, {:RSAPublicKey, n, e})
-              {:ok, :public_key.pem_encode([pem_entry])}
-
-            other ->
-              other
-          end
+          send(self(), {:http_get, url})
+          {:ok, Process.get(:pem)}
         end
       end
 
+      %{cert: der, key: key} =
+        :public_key.pkix_test_root_cert(~c"sns", key: {:rsa, 2048, 65_537}, digest: :sha256)
+
+      Process.put(:pem, :public_key.pem_encode([{:Certificate, der, :not_encrypted}]))
+      pub = {:RSAPublicKey, elem(key, 2), elem(key, 3)}
+
       verifier =
-        ExAwsSnsVerifier.new(
-          allowed_topic_arns: ["arn:aws:sns:us-east-1:123456789012:MyTopic"],
-          cert_cache: ExAwsSnsVerifier.Cert.Cache,
-          http_client: MockHttpClient,
-          allowed_regions: ["us-east-1"]
-        )
+        ExAwsSnsVerifier.new(allowed_topic_arns: ["arn:test"], http_client: MockHttpClient)
 
-      # First call should fetch and cache
-      assert {:ok, fetched_pub} = Cert.fetch(verifier, %{"SigningCertURL" => cert_url})
-      assert fetched_pub == pub
+      assert {:ok, ^pub} = Cert.fetch(verifier, %{"SigningCertURL" => cert_url})
+      assert_received {:http_get, ^cert_url}
 
-      # Second call should hit the cache
-      assert {:ok, cached_pub} = Cert.fetch(verifier, %{"SigningCertURL" => cert_url})
-      assert cached_pub == pub
+      # Nothing has been verified with the key yet, so it must not be stored
+      assert :not_found = Cert.Cache.get(cert_url)
     end
 
     test "returns error when HTTP client fails" do

@@ -5,20 +5,26 @@ defmodule ExAwsSnsVerifier.Url do
   Hardens `SigningCertURL` and `SubscribeURL` parsing by:
   - Requiring HTTPS scheme
   - Validating host matches `sns.<region>.amazonaws.com(.cn)?` pattern
-  - Rejecting URLs with userinfo (credentials in URL)
-  - Requiring `.pem` extension for cert URLs
+  - Rejecting URLs with userinfo (credentials in URL), a port or a fragment
+  - Requiring cert URLs to be a single `.pem` file at the root of the host, with
+    no query string and no percent-encoding, such as
+    `https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123abcd.pem`
   """
 
   @doc """
   Validate and parse a SigningCertURL.
 
   Returns `{:ok, uri}` on success or `{:error, :invalid_cert_url}` on failure.
+  An accepted URL has only one spelling, so it can be used as a cache key.
   """
   @spec validate_signing_cert_url(String.t(), [String.t()]) :: {:ok, URI.t()} | {:error, atom()}
   def validate_signing_cert_url(url, allowed_regions) do
-    case do_validate(url, allowed_regions, require_pem: true) do
-      {:ok, uri} -> {:ok, uri}
-      {:error, _} -> {:error, :invalid_cert_url}
+    # The SNS API is served from the same host, so only a plain file name counts
+    with {:ok, %URI{query: nil, path: path} = uri} <- do_validate(url, allowed_regions),
+         true <- Regex.match?(~r/\A\/[A-Za-z0-9_-]+\.pem\z/, path) do
+      {:ok, uri}
+    else
+      _ -> {:error, :invalid_cert_url}
     end
   end
 
@@ -29,9 +35,9 @@ defmodule ExAwsSnsVerifier.Url do
   """
   @spec validate_subscribe_url(String.t(), [String.t()]) :: {:ok, URI.t()} | {:error, atom()}
   def validate_subscribe_url(url, allowed_regions) do
-    case do_validate(url, allowed_regions, require_pem: false) do
+    case do_validate(url, allowed_regions) do
       {:ok, uri} -> {:ok, uri}
-      {:error, _} -> {:error, :invalid_subscribe_url}
+      :error -> {:error, :invalid_subscribe_url}
     end
   end
 
@@ -39,36 +45,26 @@ defmodule ExAwsSnsVerifier.Url do
   Build a hostname regex pattern from a list of allowed AWS regions.
 
   Matches `sns.<region>.amazonaws.com` and `sns.<region>.amazonaws.com.cn`.
+  Regions are matched literally.
   """
   @spec hostname_regex([String.t()]) :: Regex.t()
+  def hostname_regex([]), do: ~r/(?!)/
+
   def hostname_regex(allowed_regions) do
-    ~r/^sns\.(?:#{Enum.join(allowed_regions, "|")})\.amazonaws\.com(\.cn)?$/
+    ~r/\Asns\.(?:#{Enum.map_join(allowed_regions, "|", &Regex.escape/1)})\.amazonaws\.com(\.cn)?\z/
   end
 
-  defp do_validate(url, allowed_regions, opts) do
-    case URI.parse(url) do
-      %URI{scheme: "https", host: host, userinfo: nil} = uri when not is_nil(host) ->
-        regex = hostname_regex(allowed_regions)
-
-        cond do
-          not Regex.match?(regex, host) ->
-            {:error, :invalid_host}
-
-          Keyword.get(opts, :require_pem, false) and not String.ends_with?(url, ".pem") ->
-            {:error, :invalid_extension}
-
-          true ->
-            {:ok, uri}
-        end
-
-      %URI{scheme: scheme} when scheme != "https" ->
-        {:error, :not_https}
-
-      %URI{userinfo: userinfo} when not is_nil(userinfo) ->
-        {:error, :userinfo_not_allowed}
-
-      _ ->
-        {:error, :invalid_url}
+  # The URL must be spelled exactly `https://<host>/...`. That leaves no room for
+  # userinfo, a port or an unusual host spelling.
+  defp do_validate(url, allowed_regions) do
+    # URI.new/1 raises for some strings that are not ASCII
+    with true <- Regex.match?(~r/\A[!-~]+\z/, url),
+         {:ok, %URI{host: host, fragment: nil} = uri} when is_binary(host) <- URI.new(url),
+         true <- Regex.match?(hostname_regex(allowed_regions), host),
+         true <- String.starts_with?(url, "https://#{host}/") do
+      {:ok, uri}
+    else
+      _ -> :error
     end
   end
 end

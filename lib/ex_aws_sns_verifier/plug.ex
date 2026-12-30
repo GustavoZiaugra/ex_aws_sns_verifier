@@ -19,7 +19,8 @@ defmodule ExAwsSnsVerifier.Plug do
   Accepts the same options as `ExAwsSnsVerifier.new/1`:
 
     * `:allowed_topic_arns` — list of allowed TopicArn values (required)
-    * `:allowed_regions` — list of AWS regions for SigningCertURL validation
+    * `:allowed_regions` — list of AWS regions for SigningCertURL and SubscribeURL
+      validation (default: all commercial regions)
     * `:timestamp_window_seconds` — replay protection window (default: 3600)
     * `:http_client` — custom HTTP client module
     * `:cert_cache` — custom cert cache module

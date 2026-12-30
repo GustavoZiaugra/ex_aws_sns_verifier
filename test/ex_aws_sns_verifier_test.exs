@@ -161,6 +161,20 @@ defmodule ExAwsSnsVerifierTest do
       end
     end
 
+    test "raises for allowed_regions it cannot enforce" do
+      for regions <- [nil, "us-east-1", [:us_east_1], ["us-.*"], ["us-east-1|x"], [""]] do
+        assert_raise ArgumentError, ~r/:allowed_regions/, fn ->
+          ExAwsSnsVerifier.new(allowed_topic_arns: ["arn:test"], allowed_regions: regions)
+        end
+      end
+
+      assert %{allowed_regions: ["cn-north-1", "us-gov-west-1"]} =
+               ExAwsSnsVerifier.new(
+                 allowed_topic_arns: ["arn:test"],
+                 allowed_regions: ["cn-north-1", "us-gov-west-1"]
+               )
+    end
+
     test "sets default values" do
       v = ExAwsSnsVerifier.new(allowed_topic_arns: ["arn:test"])
       assert v.timestamp_window_seconds == 3600

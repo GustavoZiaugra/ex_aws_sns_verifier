@@ -24,6 +24,12 @@ defmodule ExAwsSnsVerifier.EndToEndTest do
     end
   end
 
+  defmodule NoCache do
+    @moduledoc false
+    def get(_url), do: :not_found
+    def put(_url, _key), do: :ok
+  end
+
   setup do
     %{cert: der, key: key} = root_cert({:rsa, 2048, 65_537})
     Process.put(:http_response, {:ok, cert_pem(der)})
@@ -87,6 +93,159 @@ defmodule ExAwsSnsVerifier.EndToEndTest do
         assert {:error, :invalid_cert_format} = ExAwsSnsVerifier.verify(raw, ctx.opts)
       end
     end
+
+    test "rejects a truncated certificate", ctx do
+      {raw, _} = signed_notification(ctx)
+      {:ok, pem} = Process.get(:http_response)
+
+      for body <- [binary_part(pem, 0, 200), "-----BEGIN CERTIFICATE-----", nil] do
+        Process.put(:http_response, {:ok, body})
+        assert {:error, :invalid_cert_format} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+        assert call_plug(raw, ctx.opts).status == 403
+      end
+    end
+
+    test "rejects bodies that merely contain a certificate or a public key", ctx do
+      {raw, _} = signed_notification(ctx)
+      {:ok, pem} = Process.get(:http_response)
+
+      public_key = {:RSAPublicKey, elem(ctx.key, 2), elem(ctx.key, 3)}
+      key_entry = :public_key.pem_entry_encode(:RSAPublicKey, public_key)
+
+      for body <- [
+            "<Response><Value>\n#{pem}</Value></Response>",
+            "#{pem}</Value></Response>",
+            "text\n#{pem}",
+            :public_key.pem_encode([key_entry]),
+            :public_key.pem_encode([key_entry]) <> pem
+          ] do
+        Process.put(:http_response, {:ok, body})
+        assert {:error, :invalid_cert_format} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+      end
+    end
+
+    test "accepts CRLF line endings, surrounding whitespace and a chain", ctx do
+      {raw, _} = signed_notification(ctx)
+      {:ok, pem} = Process.get(:http_response)
+      %{cert: other_der} = root_cert({:rsa, 2048, 65_537})
+
+      for body <- [
+            String.replace(pem, "\n", "\r\n"),
+            "\n" <> pem <> "\n\n",
+            String.trim(pem),
+            pem <> cert_pem(other_der)
+          ] do
+        Process.put(:http_response, {:ok, body})
+        opts = Keyword.put(ctx.opts, :cert_cache, NoCache)
+        assert {:ok, _} = ExAwsSnsVerifier.verify(raw, opts)
+      end
+    end
+  end
+
+  describe "SigningCertURL" do
+    test "is not requested unless it is the plain URL of a certificate", ctx do
+      for tail <- ["/?Action=ListTopics#.pem", "/?Action=ListTopics&x=.pem", ":8443/a.pem"] do
+        url = "https://sns.us-east-1.amazonaws.com" <> tail
+        {raw, _} = signed_notification(%{ctx | url: url})
+
+        assert {:error, :invalid_cert_url} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+
+        conn = call_plug(raw, ctx.opts)
+        assert conn.halted
+        assert conn.status == 403
+        refute_received {:http_get, _}
+      end
+    end
+
+    test "allowed_regions also applies to a cached certificate", ctx do
+      url = String.replace(ctx.url, "us-east-1", "eu-west-1")
+      {raw, _} = signed_notification(%{ctx | url: url})
+      us_only = Keyword.put(ctx.opts, :allowed_regions, ["us-east-1"])
+
+      assert {:error, :invalid_cert_url} = ExAwsSnsVerifier.verify(raw, us_only)
+      assert {:ok, _} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+      assert {:error, :invalid_cert_url} = ExAwsSnsVerifier.verify(raw, us_only)
+    end
+  end
+
+  describe "certificate cache" do
+    test "stores nothing until a signature has been verified", ctx do
+      {raw, signed} = signed_notification(ctx)
+      name = Path.basename(ctx.url)
+      forged = Map.put(signed, "Signature", "AAAA")
+
+      for url <- [ctx.url | Enum.map(1..20, &"#{ctx.url}##{&1}.pem")] do
+        body = Jason.encode!(%{forged | "SigningCertURL" => url})
+        assert {:error, _} = ExAwsSnsVerifier.verify(body, ctx.opts)
+      end
+
+      assert cached_urls(name) == []
+
+      assert {:ok, _} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+      assert cached_urls(name) == [ctx.url]
+    end
+
+    test "one certificate has one entry however its URL is written", ctx do
+      {_, signed} = signed_notification(ctx)
+      %URI{host: host, path: path} = URI.parse(ctx.url)
+
+      for url <- [
+            ctx.url,
+            "https://#{host}:443#{path}",
+            "https://#{host}/#{path}",
+            "https://#{host}/.#{path}",
+            "https://#{host}#{path}?a.pem",
+            "https://#{host}#{path}#a.pem",
+            "https://#{host}#{String.replace(path, "/e", "/%65")}"
+          ] do
+        # SigningCertURL is not covered by the signature
+        ExAwsSnsVerifier.verify(Jason.encode!(%{signed | "SigningCertURL" => url}), ctx.opts)
+      end
+
+      assert cached_urls(Path.basename(path)) == [ctx.url]
+    end
+
+    test "a cached key is not stored again", ctx do
+      defmodule RecordingCache do
+        @moduledoc false
+        def get(url), do: Process.get({:cache, url}, :not_found)
+
+        def put(url, key) do
+          send(self(), {:cache_put, url})
+          Process.put({:cache, url}, {:ok, key})
+        end
+      end
+
+      {raw, _} = signed_notification(ctx)
+      opts = Keyword.put(ctx.opts, :cert_cache, RecordingCache)
+      url = ctx.url
+
+      assert {:ok, _} = ExAwsSnsVerifier.verify(raw, opts)
+      assert_received {:cache_put, ^url}
+      assert {:ok, _} = ExAwsSnsVerifier.verify(raw, opts)
+      refute_received {:cache_put, _}
+    end
+  end
+
+  describe "SubscribeURL" do
+    for type <- ~w(SubscriptionConfirmation UnsubscribeConfirmation) do
+      test "of a #{type} must point at SNS", ctx do
+        for url <- [
+              "https://evil.example/x",
+              "http://sns.us-east-1.amazonaws.com/confirm",
+              "https://sns.us-east-1.amazonaws.com:8443/confirm"
+            ] do
+          raw =
+            %{topic_arn: @topic_arn, signing_cert_url: ctx.url, subscribe_url: url}
+            |> TestSupport.build_subscribe_payload()
+            |> Map.put("Type", unquote(type))
+            |> sign(ctx.key)
+
+          assert {:error, :invalid_subscribe_url} = ExAwsSnsVerifier.verify(raw, ctx.opts)
+          assert call_plug(raw, ctx.opts).status == 403
+        end
+      end
+    end
   end
 
   describe "unauthenticated malformed input returns errors instead of raising" do
@@ -105,6 +264,9 @@ defmodule ExAwsSnsVerifier.EndToEndTest do
             {"Signature", "%%%", :invalid_signature_encoding},
             {"Signature", nil, :missing_signature},
             {"SignatureVersion", nil, :missing_signature_version},
+            {"SignatureVersion", "1", :unsupported_signature_version},
+            {"SignatureVersion", "3", :unsupported_signature_version},
+            {"SignatureVersion", 2, :unsupported_signature_version},
             {"TopicArn", ["x"], :topic_not_allowed}
           ] do
         raw = signed |> Map.put(field, value) |> Jason.encode!()
@@ -205,6 +367,12 @@ defmodule ExAwsSnsVerifier.EndToEndTest do
 
   defp root_cert(key_spec) do
     :public_key.pkix_test_root_cert(~c"sns test", key: key_spec, digest: :sha256)
+  end
+
+  defp cached_urls(name) do
+    for {{ExAwsSnsVerifier.Cert.Cache, url}, _} <- :persistent_term.get(),
+        String.contains?(url, name),
+        do: url
   end
 
   defp cert_pem(der), do: :public_key.pem_encode([{:Certificate, der, :not_encrypted}])

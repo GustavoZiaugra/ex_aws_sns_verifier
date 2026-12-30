@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+### Security
+
+- **`SigningCertURL` must be the URL of a certificate file.** The `.pem` check
+  looked at the end of the whole URL, so other URLs on the SNS host were accepted
+  too. URLs with a query string, fragment, port or percent-encoding, or with
+  anything but a single `.pem` file name as their path, are now rejected with
+  `:invalid_cert_url`. The certificate URLs that AWS sends are not affected, in
+  any partition.
+- **The downloaded body must be an X.509 certificate file.** A certificate found
+  inside another document is rejected with `:invalid_cert_format`, and so is a
+  bare RSA public key.
+- A certificate is cached only after a message signature has been verified with
+  it, and has a single cache key. Messages with an invalid signature could make
+  the cache grow.
+- `allowed_regions` also applies when the certificate is already cached.
+- The `SubscribeURL` of `SubscriptionConfirmation` and `UnsubscribeConfirmation`
+  messages must point at SNS in an allowed region. Otherwise `verify/2` returns
+  `:invalid_subscribe_url`, which was documented but never checked.
+
+### Added
+
+- `ExAwsSnsVerifier.Cert.CacheBehaviour`, which the README mentioned but did not
+  exist. It documents what a custom cache must return.
+
+### Changed
+
+- `new/1` and `ExAwsSnsVerifier.Plug` raise `ArgumentError` when
+  `allowed_regions` is not a list of region names. Names are matched literally;
+  they used to be inserted into a regular expression.
+- `ExAwsSnsVerifier.Cert.fetch/2` no longer stores the key it downloads;
+  `verify/2` does.
+
+### Fixed
+
+- The default `allowed_regions` has all commercial regions. Genuine messages from
+  15 newer ones, such as `eu-south-1`, `eu-central-2` and `me-central-1`, were
+  rejected with `:invalid_cert_url`.
+- A truncated certificate returns `:invalid_cert_format` instead of raising.
+- A `SignatureVersion` other than `"1"` and `"2"` is reported as
+  `:unsupported_signature_version`, not `:missing_signature_version`.
+- README: the `rotating_options` example raised for visitors with an unreadable
+  session cookie, the custom HTTP client example raised on every message, and the
+  custom cache example did not compile without warnings. All three now work and
+  are run by the test suite.
+- README: Jason and Plug are listed as runtime dependencies.
+- The documentation no longer lists `:type_header_mismatch`. `verify/2` does not
+  see request headers, so it never returned this reason.
+
 ## [0.2.5] — 2026-12-29
 
 Maintenance release. The library code is the same as in 0.2.4.
