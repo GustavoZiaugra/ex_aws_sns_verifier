@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [0.2.4] — 2026-12-29
+
+### Fixed
+
+- **Messages signed with an X.509 certificate are now verified.** AWS serves its
+  signing certificates in this format, but only bare RSA public keys were
+  decoded, so genuine messages were rejected with `:invalid_cert_format` when
+  using the built-in certificate handling.
+- `ExAwsSnsVerifier.Plug` answers `403` when the certificate download fails. It
+  used to raise, which resulted in a `500`. The response only says
+  `cert_fetch_failed`; the full reason is in `conn.assigns.sns_verification`.
+- Message fields that are not strings return an error instead of raising:
+  `:invalid_timestamp`, `:invalid_cert_url`, or the new `:invalid_field`.
+- The `verify/2` typespec includes the non-atom errors it can return, such as
+  `{:cert_fetch_failed, 404}`.
+
+### Security
+
+- Require `plug >= 1.20.5`, fixing CVE-2026-130409 and CVE-2026-135639 (HIGH).
+  The lockfile uses 1.21.0, which also fixes CVE-2026-155471 (LOW).
+
+### Changed
+
+- Updated `ex_doc` to 0.40.5 (dev-only).
+- Tests now verify messages end to end with X.509 certificates and run the
+  default `:httpc` client against local HTTP and HTTPS servers.
+
 ## [0.2.3] — 2026-10-28
 
 ### Security

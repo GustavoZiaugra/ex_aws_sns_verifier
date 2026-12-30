@@ -1,7 +1,7 @@
 defmodule ExAwsSnsVerifier.MixProject do
   use Mix.Project
 
-  @version "0.2.3"
+  @version "0.2.4"
   @source_url "https://github.com/GustavoZiaugra/ex_aws_sns_verifier"
 
   def project do
@@ -37,7 +37,9 @@ defmodule ExAwsSnsVerifier.MixProject do
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:jason, "~> 1.0"},
-      {:plug, ">= 1.19.5 and < 2.0.0"},
+      # Floor >= 1.20.5 fixes CVE-2026-130409 and CVE-2026-135639 (parameter and
+      # multipart header memory exhaustion).
+      {:plug, ">= 1.20.5 and < 2.0.0"},
       # Floor >= 2.2.1 fixes CVE-2026-105963 (secret key base exposure in
       # stack trace arguments on wrong-typed Plug.Crypto arguments).
       # Encrypted sessions must use key_length: 32; see README

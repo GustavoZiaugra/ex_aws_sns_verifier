@@ -33,7 +33,7 @@ Add `ex_aws_sns_verifier` to your `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_aws_sns_verifier, "~> 0.2.3"}
+    {:ex_aws_sns_verifier, "~> 0.2.4"}
   ]
 end
 ```
@@ -179,7 +179,7 @@ end
 
 ## Error Reasons
 
-`verify/2` returns `{:error, reason}` with one of the following atoms:
+`verify/2` returns `{:error, reason}` with one of the following reasons:
 
 | Error | Meaning |
 |-------|---------|
@@ -189,6 +189,7 @@ end
 | `:unsupported_signature_version` | Only Version 2 (SHA256) supported |
 | `:missing_timestamp` | No `Timestamp` field |
 | `:invalid_timestamp` | Timestamp is not valid ISO 8601 |
+| `:invalid_field` | Message field is not a string |
 | `:timestamp_out_of_window` | Message is outside the replay window |
 | `:missing_topic_arn` | No `TopicArn` field |
 | `:no_allowed_topics` | Allowlist is empty |
@@ -197,6 +198,9 @@ end
 | `:invalid_signature_encoding` | Signature is not valid Base64 |
 | `:invalid_cert_url` | SigningCertURL failed host/path validation |
 | `:missing_signing_cert_url` | No `SigningCertURL` field |
+| `:invalid_cert_format` | Downloaded certificate is not a valid RSA certificate |
+| `{:cert_fetch_failed, status}` | Certificate download returned a non-200 status; other HTTP client errors are returned as they are |
+| `:missing_field` | A field required for the signature is missing |
 | `:signature_invalid` | RSA-SHA256 signature does not verify |
 
 ## How it works
