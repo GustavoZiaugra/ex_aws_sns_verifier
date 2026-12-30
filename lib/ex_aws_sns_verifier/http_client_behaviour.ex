@@ -8,6 +8,7 @@ defmodule ExAwsSnsVerifier.Cert.HttpClientBehaviour do
 
   @doc """
   Fetch the contents of a URL. Must return `{:ok, body}` or `{:error, reason}`.
+  Verification raises for any other value.
 
   Return `{:ok, body}` only for a `200` response, and do not follow redirects:
   only the given URL has been validated.

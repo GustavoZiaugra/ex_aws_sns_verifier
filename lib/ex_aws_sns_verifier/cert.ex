@@ -58,9 +58,17 @@ defmodule ExAwsSnsVerifier.Cert do
   end
 
   defp download(http_client, url) do
-    with {:ok, body} <- http_client.get(url),
-         {:ok, public_key} <- decode_public_key(body) do
-      {:ok, public_key, :downloaded}
+    case http_client.get(url) do
+      {:ok, body} ->
+        with {:ok, public_key} <- decode_public_key(body), do: {:ok, public_key, :downloaded}
+
+      {:error, _reason} = error ->
+        error
+
+      # Must not reach the caller of verify/2 as if it were a result
+      _other ->
+        raise ArgumentError,
+              "#{inspect(http_client)}.get/1 must return {:ok, body} or {:error, reason}"
     end
   end
 
