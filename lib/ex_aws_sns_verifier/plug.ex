@@ -90,7 +90,12 @@ defmodule ExAwsSnsVerifier.Plug do
       {:error, reason} ->
         assign(conn, :sns_verification, {:error, reason})
         |> halt()
-        |> send_resp(403, "SNS verification failed: #{reason}")
+        |> send_resp(403, "SNS verification failed: #{public_reason(reason)}")
     end
   end
+
+  # HTTP client errors can be any term and may describe internal networking, so
+  # only atoms are echoed. The full reason stays in `conn.assigns`.
+  defp public_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp public_reason(_reason), do: "cert_fetch_failed"
 end

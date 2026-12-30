@@ -19,12 +19,14 @@ defmodule ExAwsSnsVerifier.Canonical do
          {:ok, message_id} <- fetch(message, "MessageId"),
          {:ok, timestamp} <- fetch(message, "Timestamp"),
          {:ok, topic_arn} <- fetch(message, "TopicArn"),
-         {:ok, type} <- fetch(message, "Type") do
+         {:ok, type} <- fetch(message, "Type"),
+         {:ok, subject_part} <- optional_part(message, "Subject"),
+         {:ok, subscribe_url_part} <- optional_part(message, "SubscribeURL") do
       parts = [
         "Message\n#{message_val}\n",
         "MessageId\n#{message_id}\n",
-        optional_part(message, "Subject"),
-        optional_part(message, "SubscribeURL"),
+        subject_part,
+        subscribe_url_part,
         "Timestamp\n#{timestamp}\n",
         "TopicArn\n#{topic_arn}\n",
         "Type\n#{type}\n"
@@ -63,15 +65,18 @@ defmodule ExAwsSnsVerifier.Canonical do
 
   defp fetch(map, key) do
     case Map.fetch(map, key) do
+      {:ok, value} when is_binary(value) -> {:ok, value}
+      {:ok, nil} -> {:error, :missing_field}
+      {:ok, _} -> {:error, :invalid_field}
       :error -> {:error, :missing_field}
-      ok -> ok
     end
   end
 
   defp optional_part(message, key) do
     case Map.get(message, key) do
-      nil -> ""
-      value -> "#{key}\n#{value}\n"
+      nil -> {:ok, ""}
+      value when is_binary(value) -> {:ok, "#{key}\n#{value}\n"}
+      _ -> {:error, :invalid_field}
     end
   end
 end
