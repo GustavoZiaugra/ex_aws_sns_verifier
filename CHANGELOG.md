@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.5] — 2026-12-29
+
+Maintenance release. The library code is the same as in 0.2.4.
+
+### Changed
+
+- Development uses Elixir 1.20.5 and OTP 29.2.1.
+
 ## [0.2.4] — 2026-12-29
 
 ### Fixed
