@@ -1,7 +1,7 @@
 defmodule ExAwsSnsVerifier.MixProject do
   use Mix.Project
 
-  @version "0.2.5"
+  @version "0.2.6"
   @source_url "https://github.com/GustavoZiaugra/ex_aws_sns_verifier"
 
   def project do
